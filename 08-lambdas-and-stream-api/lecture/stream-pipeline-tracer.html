@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Stream API Pipeline Execution Flow</title>
+<style>
+  :root{ --ink:#222; --blue:#3b6ea5; --amber:#d08700; --paper:#fff; --mut:#667;
+         --green:#2e7d6b; --red:#c2352b; }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Noto Sans",Roboto,system-ui,sans-serif;color:var(--ink);
+       background:var(--paper);display:flex;flex-direction:column;min-height:100vh}
+  header{padding:18px 28px 6px}
+  h1{font-size:26px;margin:0 0 4px}
+  .sub{color:var(--mut);font-size:15px}
+  main{flex:1;display:grid;grid-template-columns:1.1fr 1fr;gap:22px;padding:14px 28px 8px;align-items:stretch}
+  @media(max-width:1000px){main{grid-template-columns:1fr}}
+  .panel{border:1px solid #e3e3e3;border-radius:12px;padding:18px 20px;background:#fff;display:flex;flex-direction:column}
+  .panel h2{font-size:15px;letter-spacing:.04em;text-transform:uppercase;color:var(--mut);margin:0 0 14px}
+  /* source row */
+  .src{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:6px}
+  .el{width:38px;height:38px;border-radius:9px;background:#eef1f4;border:1px solid #dde;
+      display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;
+      font-family:"JetBrains Mono",monospace;color:#445;transition:all .3s}
+  .el.pulled{background:#cfe0f0;border-color:var(--blue);color:#13406e}
+  .el.inflight{background:var(--blue);color:#fff;transform:translateY(-4px) scale(1.08);box-shadow:0 4px 10px rgba(59,110,165,.35)}
+  .el.never{background:#f3f4f6;border-style:dashed;color:#b9bcc4;opacity:.7}
+  .srclbl{font-size:12px;color:var(--mut);margin:2px 0 14px}
+  /* vertical pipeline of stages */
+  .stage{border:2px solid #dfe4ea;border-radius:12px;padding:10px 14px;margin-bottom:10px;position:relative;transition:all .3s}
+  .stage.active{border-color:var(--blue);box-shadow:0 0 0 3px rgba(59,110,165,.12)}
+  .stage.fired-pass{border-color:var(--green);box-shadow:0 0 0 3px rgba(46,125,107,.14)}
+  .stage.fired-drop{border-color:var(--red);box-shadow:0 0 0 3px rgba(194,53,43,.12)}
+  .stage .title{font-weight:700;font-size:14px}
+  .stage .op{font-family:"JetBrains Mono",monospace;font-size:12.5px;color:var(--mut)}
+  .stage .tag{position:absolute;top:9px;right:12px;font-size:10.5px;font-weight:700;color:#99a}
+  .token{position:absolute;top:8px;right:92px;min-width:30px;height:30px;padding:0 7px;border-radius:8px;
+         background:var(--blue);color:#fff;font-family:"JetBrains Mono",monospace;font-weight:700;font-size:14px;
+         display:none;align-items:center;justify-content:center}
+  .token.show{display:flex}
+  .token.drop{background:var(--red)} .token.pass{background:var(--green)}
+  .arrow{text-align:center;color:#bcc3cc;font-size:16px;margin:-4px 0 6px}
+  /* collected result */
+  .out{display:flex;gap:7px;flex-wrap:wrap;min-height:40px;margin-top:4px}
+  .out .el{background:var(--green);color:#fff;border-color:var(--green)}
+  code,pre{font-family:"JetBrains Mono",Consolas,monospace}
+  pre{background:#f6f8fa;border:1px solid #e3e3e3;border-radius:10px;padding:13px 15px;font-size:13.5px;
+      line-height:1.6;overflow:auto;margin:0}
+  pre .cur{background:#fff3cd;border-radius:3px;display:inline-block;padding:0 4px}
+  .note{margin-top:14px;background:#eef3f7;border-left:5px solid var(--blue);border-radius:8px;
+        padding:11px 14px;font-size:14px}
+  .note.amber{background:#fff7e6;border-left-color:var(--amber)}
+  .note.green{background:#eaf5f1;border-left-color:var(--green)}
+  .counter{font-size:12.5px;color:var(--mut);margin-top:8px}
+  .counter b{color:var(--ink)}
+  footer{display:flex;gap:10px;align-items:center;justify-content:center;padding:10px 28px 22px;flex-wrap:wrap}
+  button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:11px 18px;cursor:pointer;
+         background:var(--blue);color:#fff;transition:transform .08s}
+  button:hover{transform:translateY(-1px)} button:active{transform:translateY(0)}
+  button.ghost{background:#eef1f4;color:var(--ink)}
+  button:disabled{opacity:.4;cursor:not-allowed;transform:none}
+  .step{color:var(--mut);font-size:14px;min-width:170px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>🐌 Как се изпълнява Stream pipeline</h1>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Кодът</h2>
+    <pre id="code"></pre>
+    <div class="note" id="explain"></div>
+    <div class="counter" id="counter"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Какво се случва точно сега</h2>
+
+    <div class="srclbl">Източник (<code>Stream.of(...)</code>):</div>
+    <div class="src" id="src"></div>
+
+    <div class="stage" id="s-filter"><span class="tag">междинна</span>
+      <span class="token" id="t-filter"></span>
+      <div class="title">filter</div>
+      <div class="op">n -&gt; n % 2 == 0&nbsp;&nbsp;// само четни</div>
+    </div>
+    <div class="arrow">▼</div>
+    <div class="stage" id="s-map"><span class="tag">междинна</span>
+      <span class="token" id="t-map"></span>
+      <div class="title">map</div>
+      <div class="op">n -&gt; n * 10</div>
+    </div>
+    <div class="arrow">▼</div>
+    <div class="stage" id="s-limit"><span class="tag">short-circuit</span>
+      <span class="token" id="t-limit"></span>
+      <div class="title">limit(2)</div>
+      <div class="op">спира, щом събере 2</div>
+    </div>
+    <div class="arrow">▼</div>
+    <div class="stage" id="s-term"><span class="tag">терминална</span>
+      <div class="title">toList()</div>
+      <div class="op">pull-ва елементи, докато има нужда</div>
+      <div class="out" id="out"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <button class="ghost" id="back">◀ Назад</button>
+  <div class="step" id="step"></div>
+  <button id="next">Pull ▶</button>
+  <button class="ghost" id="reset">⟲ Отначало</button>
+</footer>
+
+<script>
+// Source: 1..8. filter=even, map=*10, limit(2), toList().
+// Expected collected: [20, 40]. Pulled from source: 1,2,3,4 then limit is satisfied -> 5,6,7,8 NEVER pulled.
+const SRC = [1,2,3,4,5,6,7,8];
+
+// Build the step timeline. Each "step" is one atomic visual beat.
+// phase: 'intro' | 'pull' | 'filter' | 'map' | 'collect' | 'skip' | 'done'
+function buildSteps(){
+  const steps=[{phase:'intro'}];
+  let collected=0, idx=0;
+  while(idx<SRC.length && collected<2){
+    const v=SRC[idx];
+    const even = v%2===0;
+    steps.push({phase:'pull', idx});                         // terminal pulls source[idx]
+    steps.push({phase:'filter', idx, pass:even});            // filter decides
+    if(even){
+      steps.push({phase:'map', idx, val:v*10});              // map transforms
+      steps.push({phase:'collect', idx, val:v*10});          // limit lets through, collect
+      collected++;
+    }
+    idx++;
+  }
+  steps.push({phase:'skip', fromIdx:idx});                   // remaining never pulled
+  steps.push({phase:'done', fromIdx:idx});
+  return steps;
+}
+const STEPS=buildSteps();
+
+const CODE=[
+  'List<Integer> result = Stream.of(1,2,3,4,5,6,7,8)',
+  '        .filter(n -> n % 2 == 0)   // четни',
+  '        .map(n -> n * 10)',
+  '        .limit(2)',
+  '        .toList();                 // терминална — от тук се задейства целият pipeline',
+];
+function hlLine(S){
+  switch(S.phase){
+    case 'pull': return 4;      // terminal drives the pull
+    case 'filter': return 1;
+    case 'map': return 2;
+    case 'collect': return 3;   // limit
+    case 'skip': return 3;
+    case 'done': return 0;
+    default: return -1;
+  }
+}
+
+let step=0;
+const srcEl=document.getElementById('src'), outEl=document.getElementById('out'),
+      code=document.getElementById('code'), explain=document.getElementById('explain'),
+      counter=document.getElementById('counter'), stepEl=document.getElementById('step'),
+      next=document.getElementById('next'), back=document.getElementById('back'),
+      reset=document.getElementById('reset');
+const stages={filter:'s-filter',map:'s-map',limit:'s-limit',term:'s-term'};
+const toks={filter:'t-filter',map:'t-map',limit:'t-limit'};
+
+// derive full state at a given step by replaying
+function stateAt(k){
+  const st={pulled:new Set(), collected:[], inflight:null, activeStage:null,
+            fired:{}, never:false, tokens:{}, collectedCount:0};
+  for(let i=1;i<=k;i++){
+    const S=STEPS[i];
+    if(S.phase==='pull'){ st.pulled.add(S.idx); st.inflight=S.idx; st.activeStage='term-pull'; }
+    if(S.phase==='filter'){ st.activeStage='filter'; st.fired={filter:S.pass?'pass':'drop'};
+      st.tokens={filter:{v:SRC[S.idx], kind:S.pass?'pass':'drop'}}; if(!S.pass) st.inflight=S.idx; }
+    if(S.phase==='map'){ st.activeStage='map'; st.tokens={map:{v:S.val, kind:'plain'}}; }
+    if(S.phase==='collect'){ st.activeStage='limit'; st.collected.push(S.val); st.collectedCount=st.collected.length;
+      st.tokens={limit:{v:S.val, kind:'pass'}}; }
+    if(S.phase==='skip'){ st.never=true; st.inflight=null; st.activeStage=null; }
+    if(S.phase==='done'){ st.never=true; st.inflight=null; st.activeStage=null; }
+  }
+  // recompute cumulative collected (replay adds duplicates across steps otherwise)
+  const coll=[]; let cnt=0;
+  for(let i=1;i<=k;i++){ if(STEPS[i].phase==='collect'){ coll.push(STEPS[i].val); } }
+  st.collected=coll; st.collectedCount=coll.length;
+  // pulled set: all idx that were pulled up to k
+  const pulled=new Set(); let lastIdxPulled=-1;
+  for(let i=1;i<=k;i++){ if(STEPS[i].phase==='pull'){ pulled.add(STEPS[i].idx); lastIdxPulled=STEPS[i].idx; } }
+  st.pulled=pulled; st.lastIdxPulled=lastIdxPulled;
+  return st;
+}
+
+const EXPL={
+  intro:{c:'note', t:"Нищо още не е изпълнено! Нито <code>filter</code>, нито <code>map</code> правят нещо, докато не дойде <b>терминалната</b> операция. Кликни „Pull“."},
+  pull:{c:'note', t:(S)=>`<b>toList()</b> pull-ва следващия елемент от източника: <b>${SRC[S.idx]}</b>. Запомни — <b>терминалната</b> операция задейства веригата операции, не източникът.`},
+  filterPass:{c:'note green', t:(S)=>`<code>filter</code>: <b>${SRC[S.idx]}</b> е четно → <b>пропуска</b> нататък. Елементът продължава <b>сам</b> надолу по pipeline-a.`},
+  filterDrop:{c:'note amber', t:(S)=>`<code>filter</code>: <b>${SRC[S.idx]}</b> е нечетно → <b>отхвърля се</b>. Не стига до <code>map</code>. Pipeline-ът pull-ва <b>следващия</b>.`},
+  map:{c:'note', t:(S)=>`<code>map</code>: трансформира <b>${S.val/10}</b> → <b>${S.val}</b> (×10). Само този един елемент — не целият списък!`},
+  collect:{c:'note green', t:(S)=>`<code>limit(2)</code> го пропуска и <code>toList()</code> го събира: <b>${S.val}</b>. Събрани досега: <b>${countUpTo()}</b>.`},
+  skip:{c:'note amber', t:"🎯 limit(2) е удовлетворен. Pipeline-ът приключва изпълнение. Елементите 5, 6, 7, 8 никога не са обработват. Това е <i>laziness + short-circuiting</i> в действие."},
+  done:{c:'note green', t:"Край. Резултат: <b>[20, 40]</b>. Забележи: от 8 елемента „touch-нахме“ само 4. Ако източникът беше 10GB лог или безкраен поток, пак щеше да работи, защото pull-ваме точно толкова елементи, колкото ни трябват."},
+};
+function countUpTo(){ return stateAt(step).collectedCount; }
+
+function render(){
+  const S=STEPS[step], st=stateAt(step);
+
+  // ---- source row ----
+  srcEl.innerHTML='';
+  SRC.forEach((v,i)=>{
+    const d=document.createElement('div'); d.className='el'; d.textContent=v;
+    if(st.inflight===i) d.classList.add('inflight');
+    else if(st.pulled.has(i)) d.classList.add('pulled');
+    if(st.never && i>st.lastIdxPulled) d.classList.add('never');
+    srcEl.appendChild(d);
+  });
+
+  // ---- stages: reset ----
+  ['filter','map','limit','term'].forEach(s=>{
+    const el=document.getElementById(stages[s]);
+    el.classList.remove('active','fired-pass','fired-drop');
+  });
+  Object.values(toks).forEach(id=>{ const t=document.getElementById(id); t.className='token'; t.textContent=''; });
+
+  // activate current stage + show token
+  const S2=STEPS[step];
+  if(S2.phase==='pull'){ document.getElementById('s-term').classList.add('active'); }
+  if(S2.phase==='filter'){
+    const el=document.getElementById('s-filter');
+    el.classList.add(S2.pass?'fired-pass':'fired-drop');
+    const t=document.getElementById('t-filter'); t.className='token show '+(S2.pass?'pass':'drop');
+    t.textContent=SRC[S2.idx];
+  }
+  if(S2.phase==='map'){
+    document.getElementById('s-map').classList.add('active');
+    const t=document.getElementById('t-map'); t.className='token show'; t.textContent=S2.val;
+  }
+  if(S2.phase==='collect'){
+    document.getElementById('s-limit').classList.add('fired-pass');
+    const t=document.getElementById('t-limit'); t.className='token show pass'; t.textContent=S2.val;
+  }
+  if(S2.phase==='skip'||S2.phase==='done'){ document.getElementById('s-limit').classList.add('fired-pass'); }
+
+  // ---- collected output ----
+  outEl.innerHTML='';
+  st.collected.forEach(v=>{ const d=document.createElement('div'); d.className='el'; d.textContent=v; outEl.appendChild(d); });
+
+  // ---- code highlight ----
+  const hl=hlLine(S2);
+  code.innerHTML=CODE.map((l,i)=>{
+    const esc=l.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+    return i===hl ? `<span class="cur">${esc}</span>` : esc;
+  }).join('\n');
+
+  // ---- explain ----
+  let e;
+  if(S2.phase==='filter') e = S2.pass?EXPL.filterPass:EXPL.filterDrop;
+  else e = EXPL[S2.phase];
+  explain.className = e.c;
+  explain.innerHTML = (typeof e.t==='function') ? e.t(S2) : e.t;
+
+  // ---- counter ----
+  const pulledCount = st.pulled.size;
+  counter.innerHTML = `Pulled от източника: <b>${pulledCount}</b> / ${SRC.length} &nbsp;|&nbsp; Collected: <b>${st.collectedCount}</b> / 2`
+    + (st.never ? ` &nbsp;|&nbsp; <b style="color:var(--amber)">4 elements never touched</b>` : '');
+
+  stepEl.textContent = `стъпка ${step} / ${STEPS.length-1}`;
+  next.disabled = step>=STEPS.length-1;
+  back.disabled = step<=0;
+  next.textContent = step>=STEPS.length-1 ? 'Готово ✓' : 'Pull ▶';
+}
+next.onclick=()=>{ if(step<STEPS.length-1){step++;render();} };
+back.onclick=()=>{ if(step>0){step--;render();} };
+reset.onclick=()=>{ step=0;render(); };
+document.addEventListener('keydown',e=>{ if(e.key==='ArrowRight')next.onclick(); if(e.key==='ArrowLeft')back.onclick(); });
+render();
+</script>
+</body>
+</html>
