@@ -19,6 +19,7 @@
 | 9 | Многонишково програмиране (част I) | [слайдове](https://fmi.github.io/java-course/09-threads/lecture/slides.html) | [![Video](web/images/mjt-on-youtube.png)](https://youtu.be/u9KdqzHmkIc) | 09.12 | [задача](https://github.com/fmi/java-course/tree/master/09-threads/lab) | [![Video](web/images/mjt-on-youtube.png)](https://youtu.be/OY0Eg-Cph5w) | 12.12 |
 | 10 | Многонишково програмиране (част II) | [слайдове](https://fmi.github.io/java-course/10-network/lecture/slides.html) | [![Video](web/images/mjt-on-youtube.png)](https://youtu.be/AV49ZDshsq4) | 17.12 | [задача](https://github.com/fmi/java-course/tree/master/09-threads/lab) | [![Video](web/images/mjt-on-youtube.png)](https://youtu.be/5KPMumWZ29o) | 19.12 |
 | 10 | Мрежово програмиране (част I) | [слайдове](https://fmi.github.io/java-course/10-network/lecture/slides.html#27) | [![Video](web/images/mjt-on-youtube.png)](https://youtu.be/AV49ZDshsq4?t=4801) | 17.12 |  | [![Video](web/images/mjt-on-youtube.png)](https://youtu.be/5KPMumWZ29o) | 19.12 |
+| 11 | Мрежово програмиране (част II) | [слайдове](https://fmi.github.io/java-course/11-network-ii/lecture/slides.html) | [![Video](web/images/mjt-on-youtube.png)](https://youtu.be/WOrSXCj24cY) | 21.12 |  |  |  |
 
 ### 🎁 Бонус материали
 
